@@ -45,13 +45,20 @@
 
 ### Arduino IDE
 
-1. 打开 **库管理器（Library Manager）** 搜索 `ThingsLink_ESP_SDK` 安装，或将本仓打包为 `.zip` 后通过 **项目 -> 加载库 -> 添加 .ZIP 库...** 导入。
-2. 在 **工具 -> 开发板** 中选择对应的 ESP32 或 ESP8266 开发板。
-3. 在 4MB ESP32 模组上编译 `ble_prov_security1` 示例时，请将 **工具 -> Partition Scheme** 设为 **Minimal SPIFFS (1.9MB APP with OTA/190KB SPIFFS)**。
+可通过 GitHub 立即安装：
+
+1. **ZIP 导入**：前往 <https://github.com/chenbaiju/thingslink-esp-sdk> 点击 **Code -> Download ZIP** 下载压缩包，在 Arduino IDE 中选择 **项目 -> 加载库 -> 添加 .ZIP 库...** 导入。
+2. **Git 克隆**：直接克隆到 Arduino `libraries` 目录：
+   ```bash
+   git clone https://github.com/chenbaiju/thingslink-esp-sdk.git ~/Documents/Arduino/libraries/ThingsLink_ESP_SDK
+   ```
+   *（后续上架 Arduino Library Manager 后，亦支持在库管理器中直接搜索 `ThingsLink_ESP_SDK` 安装。）*
+3. 在 **工具 -> 开发板** 中选择对应的 ESP32 或 ESP8266 开发板。
+4. 在 4MB ESP32 模组上编译 `ble_prov_security1` 示例时，请将 **工具 -> Partition Scheme** 设为 **Minimal SPIFFS (1.9MB APP with OTA/190KB SPIFFS)**。
 
 ### PlatformIO
 
-在 `platformio.ini` 中直接声明即可（无需额外 `lib_deps`）：
+在 `platformio.ini` 中直接引用 GitHub 仓库地址即可（无需额外 `lib_deps`）：
 
 ```ini
 [env:esp32s3]
@@ -60,7 +67,7 @@ board = esp32-s3-devkitc-1
 framework = arduino
 board_build.partitions = min_spiffs.csv
 lib_deps =
-  thingslink/ThingsLink_ESP_SDK@^0.1.0
+  https://github.com/chenbaiju/thingslink-esp-sdk.git#v0.1.0
 ```
 
 ESP8266 示例配置：
@@ -72,7 +79,7 @@ board = nodemcuv2
 framework = arduino
 board_build.filesystem = littlefs
 lib_deps =
-  thingslink/ThingsLink_ESP_SDK@^0.1.0
+  https://github.com/chenbaiju/thingslink-esp-sdk.git#v0.1.0
 ```
 
 ---

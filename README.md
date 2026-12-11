@@ -45,13 +45,20 @@ No external libraries are required. Installing `ArduinoJson` is completely optio
 
 ### Arduino IDE
 
-1. Open **Library Manager** and search for `ThingsLink_ESP_SDK`, **or** download this repository as a `.zip` and choose **Sketch -> Include Library -> Add .ZIP Library...**.
-2. Select your ESP32 or ESP8266 board under **Tools -> Board**.
-3. If compiling `ble_prov_security1` on a 4MB ESP32 module, select **Tools -> Partition Scheme -> Minimal SPIFFS (1.9MB APP with OTA/190KB SPIFFS)**.
+Install directly from GitHub today:
+
+1. **ZIP Import**: Download the repository archive from <https://github.com/chenbaiju/thingslink-esp-sdk> (**Code -> Download ZIP**), then open **Sketch -> Include Library -> Add .ZIP Library...** in Arduino IDE.
+2. **Git Clone**: Clone directly into your Arduino `libraries` folder:
+   ```bash
+   git clone https://github.com/chenbaiju/thingslink-esp-sdk.git ~/Documents/Arduino/libraries/ThingsLink_ESP_SDK
+   ```
+   *(Once indexed by the Arduino Library Manager, searching for `ThingsLink_ESP_SDK` will also be supported.)*
+3. Select your ESP32 or ESP8266 board under **Tools -> Board**.
+4. If compiling `ble_prov_security1` on a 4MB ESP32 module, select **Tools -> Partition Scheme -> Minimal SPIFFS (1.9MB APP with OTA/190KB SPIFFS)**.
 
 ### PlatformIO
 
-Add the library to your `platformio.ini` (no extra `lib_deps` needed):
+Add the GitHub repository URL directly to `platformio.ini` (no extra `lib_deps` needed):
 
 ```ini
 [env:esp32s3]
@@ -60,7 +67,7 @@ board = esp32-s3-devkitc-1
 framework = arduino
 board_build.partitions = min_spiffs.csv
 lib_deps =
-  thingslink/ThingsLink_ESP_SDK@^0.1.0
+  https://github.com/chenbaiju/thingslink-esp-sdk.git#v0.1.0
 ```
 
 For ESP8266:
@@ -72,7 +79,7 @@ board = nodemcuv2
 framework = arduino
 board_build.filesystem = littlefs
 lib_deps =
-  thingslink/ThingsLink_ESP_SDK@^0.1.0
+  https://github.com/chenbaiju/thingslink-esp-sdk.git#v0.1.0
 ```
 
 ---

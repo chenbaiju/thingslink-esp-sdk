@@ -14,7 +14,11 @@
     "softap",
     "provisioning"
   ],
-  "homepage": "https://thingslink.io",
+  "homepage": "https://github.com/chenbaiju/thingslink-esp-sdk",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/chenbaiju/thingslink-esp-sdk.git"
+  },
   "license": "Apache-2.0",
   "frameworks": "arduino",
   "platforms": [
