@@ -1,0 +1,36 @@
+{
+  "name": "ThingsLink_ESP_SDK",
+  "version": "0.1.0",
+  "description": "Zero-dependency ThingsLink IoT device SDK for ESP32 and ESP8266 with pure C++17 protocol kernel, fail-closed TLS, authenticated UTC sync, dynamic certificate and product-secret provisioning, SoftAP portal, and ESP32 BLE Security 1 provisioning.",
+  "keywords": [
+    "thingslink",
+    "iot",
+    "mqtt",
+    "mqtts",
+    "tls",
+    "esp32",
+    "esp8266",
+    "ble",
+    "softap",
+    "provisioning"
+  ],
+  "homepage": "https://thingslink.io",
+  "license": "Apache-2.0",
+  "frameworks": "arduino",
+  "platforms": [
+    "espressif32",
+    "espressif8266"
+  ],
+  "headers": "ThingsLink.h",
+  "export": {
+    "include": [
+      "src",
+      "examples",
+      "library.json",
+      "library.properties",
+      "README.md",
+      "README_zh.md",
+      "LICENSE"
+    ]
+  }
+}
