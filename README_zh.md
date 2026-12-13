@@ -14,7 +14,7 @@
 
 - **零强制第三方依赖**：仅依赖官方 Arduino-ESP32 或 Arduino-ESP8266 内核即可直接编译运行；`ArduinoJson` 仅在用户工程已安装时通过 `__has_include(<ArduinoJson.h>)` 可选启用。
 - **纯 C++17 协议内核**：严格无异常、无 RTTI（`-fno-exceptions -fno-rtti`），`-Os` 下单函数栈帧受限于 `<= 1024 B`，无无界动态 JSON 分配，内置协议强校验与下行请求去重。
-- **默认 TLS Fail-Closed 强校验**：MQTTS（`:8883`）与 HTTPS 凭据签发默认强制校验证书链与主机名，支持通过 `setCACert()` 注入私有/自建根 CA。
+- **默认 TLS Fail-Closed 强校验**：MQTTS（`:8883`）、可选 MQTT over WSS（ESP32 全系 `:443 /mqtt`）与 HTTPS 凭据签发默认强制校验证书链与主机名，支持通过 `setCACert()` 注入私有/自建根 CA。
 - **全非阻塞状态机**：只需在 `loop()` 中周期调用 `client.loop()`，自动推进 Wi-Fi 指数退避重连、MQTTS 建连、核心主题订阅、认证单调 UTC 对时、延迟任务与凭据轮换自愈。
 - **双平台统一 API**：一套接口无缝覆盖 **ESP32**（ESP32 / S2 / S3 / C3 / C6）与 **ESP8266 / ESP8285**。
 - **内置双模 Wi-Fi 配网**：提供跨平台非阻塞 **SoftAP 强制门户网页 + JSON API**，以及 ESP32 专属 **BLE `protocomm Security 1`**（X25519 + PoP + AES-256-CTR）加密配网，并内置配网互斥锁（`ThingsLinkProvisioningLock`）。
@@ -180,6 +180,20 @@ void loop() {
 }
 ```
 
+### 可选：MQTT over WSS（`:443 /mqtt`，仅 ESP32 全系）
+
+当现场网络防火墙屏蔽出站 `8883` 端口时，ESP32 全系设备可在任意鉴权模式（v2、Legacy、项目证书、一型一密）之上启用可选 MQTT over WSS：
+
+```cpp
+// 解析 wss://host[:port][/path]（默认端口 443、默认路径 "/mqtt"），
+// 强制 TLS 1.2+ 校验，绝不静默降级为明文 ws://：
+const Error err = client.configureMqttWssEndpoint("wss://mqtt.example.thingslink.io/mqtt");
+// 或显式切换传输模式与路径：
+// client.setTransportMode(TransportMode::MqttWss, "/mqtt");
+```
+
+> **平台支持边界**：**ESP32 全系**（`ESP32`、`S2`、`S3`、`C3`、`C6`）完整支持 MQTT over WSS；**ESP8266 / ESP8285** 明确不支持 WSS，调用 `configureMqttWssEndpoint()`、`setTransportMode(TransportMode::MqttWss, ...)` 或 `StreamMqttTransport::connect()` 均会 fail-closed 返回 `Error::Unsupported`（绝不静默降级为 TCP/TLS 或明文 `ws://`）。
+
 ---
 
 ## Wi-Fi 配网指南
@@ -212,15 +226,16 @@ void loop() {
 
 ---
 
-## 15 个示例全目录导航
+## 16 个示例全目录导航
 
-全部 15 个示例均已通过 ESP32 与 ESP8266 双平台编译验证：
+全部 16 个示例均已通过 ESP32 与 ESP8266 双平台编译验证：
 
 | 分类 | 示例 | 说明 |
 | --- | --- | --- |
 | **01. 基础接入** | [mqtt_v2_credentials](examples/01.Basic_Connect/mqtt_v2_credentials/mqtt_v2_credentials.ino) | 直连 v2 凭据（`accessToken` + `projectKey`）MQTTS `:8883` 接入与周期属性上报 |
 | **01. 基础接入** | [mqtt_auto_certificate](examples/01.Basic_Connect/mqtt_auto_certificate/mqtt_auto_certificate.ino) | 项目动态取证（`POST /device/v1/certificate`）、MAC 自动派生与凭据轮换自愈 |
 | **01. 基础接入** | [mqtt_product_register](examples/01.Basic_Connect/mqtt_product_register/mqtt_product_register.ino) | 一型一密一次性注册、原子持久化与热启动零 HTTP 恢复 |
+| **01. 基础接入** | [04_Connect_MqttWss](examples/01.Basic_Connect/04_Connect_MqttWss/04_Connect_MqttWss.ino) | 可选 MQTT over WSS（`:443 /mqtt`，ESP32 全系支持，ESP8266/8285 优雅处理 `Error::Unsupported`） |
 | **02. Wi-Fi 配网** | [softap_web_and_api](examples/02.WiFi_Provisioning/softap_web_and_api/softap_web_and_api.ino) | 非阻塞 SoftAP 网页 + 6 个 JSON API + 3 秒长按重置 + 云端 `wifi_clear` |
 | **02. Wi-Fi 配网** | [ble_prov_security1](examples/02.WiFi_Provisioning/ble_prov_security1/ble_prov_security1.ino) | ESP32 BLE `protocomm Security 1` 配网（`tc-device-info`、`tc-claim-context`、长按重开；无 BLE 芯片编译期优雅降级） |
 | **03. MQTT 业务通信** | [property_report_and_set](examples/03.MQTT_Communicate/property_report_and_set/property_report_and_set.ino) | 设备属性上报与云端 `property/set` 下行处理及回执 |
@@ -240,7 +255,7 @@ void loop() {
 
 ### `ThingsLinkMQTT` 常用方法
 
-- **构造与配置**：`ThingsLinkMQTT(...)`、`withProjectCertificate(...)`、`withProductSecret(...)`、`configureV2Credentials(...)`、`setCACert(...)`、`setWifiCredentials(...)`、`setExternalWiFiManagement(...)`、`clearStoredCredentials()`
+- **构造与配置**：`ThingsLinkMQTT(...)`、`withProjectCertificate(...)`、`withProductSecret(...)`、`configureV2Credentials(...)`、`configureMqttWssEndpoint(...)`、`setTransportMode(...)`、`setCACert(...)`、`setWifiCredentials(...)`、`setExternalWiFiManagement(...)`、`clearStoredCredentials()`
 - **生命周期与状态**：`loop()`、`disconnect()`、`reconnect()`、`isReady()`、`isWifiConnected()`、`isMqttConnected()`、`isTimeSynced()`、`state()`
 - **回调注册**：`onConnect(...)`、`onReady(...)`、`onDisconnect(...)`、`onTimeSynced(...)`、`onError(...)`、`onPropertySet(...)`、`onCommand(...)`、`onPropertyGetReply(...)`
 - **业务收发与定时**：`reportProperty(...)`、`reportEvent(...)`、`getProperties(...)`、`replyPropertySet(...)`、`replyCommand(...)`、`publishData(...)`、`subscribeData(...)`、`unsubscribeData(...)`、`reportRuntimeLog(...)`、`reportDeviceInfo(...)`、`executeDelayed(...)`
@@ -277,7 +292,7 @@ void loop() {
 # 1. 宿主单测（ASan + UBSan）、<= 1024 B 栈帧门禁与 ESP32/ESP8266 双平台桩编译检查
 python3 tests/run_host_tests.py
 
-# 2. 预览多芯片 arduino-cli 编译矩阵（5 款 ESP32 + 2 款 ESP8266 x 15 示例）
+# 2. 预览多芯片 arduino-cli 编译矩阵（5 款 ESP32 + 2 款 ESP8266 x 16 示例）
 python3 tests/compile_all_matrices.py --dry-run
 
 # 3. 执行真实 arduino-cli 交叉编译（需本地已安装 arduino-cli 与对应 esp32 / esp8266 核心）

@@ -14,7 +14,7 @@ Lightweight, zero-dependency IoT device SDK for **ESP32** and **ESP8266** connec
 
 - **Zero Mandatory Third-Party Dependencies**: Compiles out of the box with only the official Arduino-ESP32 or Arduino-ESP8266 core (`ArduinoJson` is optionally detected via `__has_include(<ArduinoJson.h>)` when installed).
 - **Pure C++17 Protocol Kernel**: Built with `-fno-exceptions -fno-rtti` and bounded stack frames (`<= 1024 B` under `-Os`), zero unbounded dynamic JSON allocations, strict schema validation, and request deduplication.
-- **Fail-Closed TLS by Default**: MQTTS (`:8883`) and HTTPS provisioning enforce TLS 1.2+ certificate chain and hostname verification out of the box; custom/self-hosted root CAs are supported via `setCACert()`.
+- **Fail-Closed TLS by Default**: MQTTS (`:8883`), optional MQTT over WSS (`:443 /mqtt` on ESP32), and HTTPS provisioning enforce TLS 1.2+ certificate chain and hostname verification out of the box; custom/self-hosted root CAs are supported via `setCACert()`.
 - **Non-Blocking State Machine**: Single `client.loop()` drives Wi-Fi retry backoff, MQTTS connection, core topic subscription, authenticated monotonic UTC time synchronization, delayed tasks, and credential rotation self-healing without blocking your sketch.
 - **Dual-Platform Support**: Unified API across **ESP32** (ESP32, S2, S3, C3, C6) and **ESP8266 / ESP8285**.
 - **Built-in Wi-Fi Provisioning**: Non-blocking **SoftAP Captive Portal + JSON API** (both platforms) and **ESP32 BLE `protocomm Security 1`** (X25519 + PoP + AES-256-CTR) with hardware mutual-exclusion lock (`ThingsLinkProvisioningLock`).
@@ -180,6 +180,20 @@ void loop() {
 }
 ```
 
+### Optional: MQTT over WSS (`:443 /mqtt`, ESP32 Only)
+
+In restricted corporate or campus networks where outbound TCP `:8883` is blocked, ESP32 targets can opt into fail-closed MQTT over WSS on top of any authentication mode (v2, Legacy, Project Certificate, or Product Secret):
+
+```cpp
+// Parses wss://host[:port][/path] (defaults to port 443 and path "/mqtt"),
+// enforces TLS 1.2+ (never downgrades to plaintext ws://).
+const Error err = client.configureMqttWssEndpoint("wss://mqtt.example.thingslink.io/mqtt");
+// Or switch transport mode explicitly:
+// client.setTransportMode(TransportMode::MqttWss, "/mqtt");
+```
+
+> **Platform Boundary**: MQTT over WSS is supported on all **ESP32** chips (`ESP32`, `S2`, `S3`, `C3`, `C6`). On **ESP8266 / ESP8285**, `configureMqttWssEndpoint()`, `setTransportMode(TransportMode::MqttWss, ...)`, and `StreamMqttTransport::connect()` fail closed by returning `Error::Unsupported` (never silently downgrading to TCP/TLS or plaintext `ws://`).
+
 ---
 
 ## Wi-Fi Provisioning Guide
@@ -212,15 +226,16 @@ Available on BLE-capable ESP32 chips (`ESP32`, `ESP32-S3`, `ESP32-C3`, `ESP32-C6
 
 ---
 
-## Examples Directory (15 Examples)
+## Examples Directory (16 Examples)
 
-All 15 examples compile cleanly across ESP32 and ESP8266 targets:
+All 16 examples compile cleanly across ESP32 and ESP8266 targets:
 
 | Category | Example | Description |
 | --- | --- | --- |
 | **01. Basic Connect** | [mqtt_v2_credentials](examples/01.Basic_Connect/mqtt_v2_credentials/mqtt_v2_credentials.ino) | Direct v2 credentials (`accessToken` + `projectKey`) over MQTTS `:8883` with periodic property reporting |
 | **01. Basic Connect** | [mqtt_auto_certificate](examples/01.Basic_Connect/mqtt_auto_certificate/mqtt_auto_certificate.ino) | Dynamic project certificate provisioning (`POST /device/v1/certificate`) with auto MAC identity and rotation self-healing |
 | **01. Basic Connect** | [mqtt_product_register](examples/01.Basic_Connect/mqtt_product_register/mqtt_product_register.ino) | Product-secret one-time registration with atomic NVS/LittleFS persistence and zero-HTTP warm boot |
+| **01. Basic Connect** | [04_Connect_MqttWss](examples/01.Basic_Connect/04_Connect_MqttWss/04_Connect_MqttWss.ino) | Optional MQTT over WSS (`:443 /mqtt`) on ESP32 with graceful `Error::Unsupported` handling on ESP8266/ESP8285 |
 | **02. Wi-Fi Provisioning** | [softap_web_and_api](examples/02.WiFi_Provisioning/softap_web_and_api/softap_web_and_api.ino) | Non-blocking SoftAP captive portal + 6 JSON APIs + 3 s long-press reset + cloud `wifi_clear` |
 | **02. Wi-Fi Provisioning** | [ble_prov_security1](examples/02.WiFi_Provisioning/ble_prov_security1/ble_prov_security1.ino) | ESP32 BLE `protocomm Security 1` provisioning (`tc-device-info`, `tc-claim-context`, long-press restart; graceful fallback on non-BLE chips) |
 | **03. MQTT Communicate** | [property_report_and_set](examples/03.MQTT_Communicate/property_report_and_set/property_report_and_set.ino) | Upstream property reporting and downstream `property/set` handling with reply acknowledgment |
@@ -240,7 +255,7 @@ All 15 examples compile cleanly across ESP32 and ESP8266 targets:
 
 ### Core `ThingsLinkMQTT` Methods
 
-- **Construction / Configuration**: `ThingsLinkMQTT(...)`, `withProjectCertificate(...)`, `withProductSecret(...)`, `configureV2Credentials(...)`, `setCACert(...)`, `setWifiCredentials(...)`, `setExternalWiFiManagement(...)`, `clearStoredCredentials()`
+- **Construction / Configuration**: `ThingsLinkMQTT(...)`, `withProjectCertificate(...)`, `withProductSecret(...)`, `configureV2Credentials(...)`, `configureMqttWssEndpoint(...)`, `setTransportMode(...)`, `setCACert(...)`, `setWifiCredentials(...)`, `setExternalWiFiManagement(...)`, `clearStoredCredentials()`
 - **Lifecycle**: `loop()`, `disconnect()`, `reconnect()`, `isReady()`, `isWifiConnected()`, `isMqttConnected()`, `isTimeSynced()`, `state()`
 - **Callbacks**: `onConnect(...)`, `onReady(...)`, `onDisconnect(...)`, `onTimeSynced(...)`, `onError(...)`, `onPropertySet(...)`, `onCommand(...)`, `onPropertyGetReply(...)`
 - **Messaging & Utilities**: `reportProperty(...)`, `reportEvent(...)`, `getProperties(...)`, `replyPropertySet(...)`, `replyCommand(...)`, `publishData(...)`, `subscribeData(...)`, `unsubscribeData(...)`, `reportRuntimeLog(...)`, `reportDeviceInfo(...)`, `executeDelayed(...)`
@@ -277,7 +292,7 @@ Contributors and integrators can verify the SDK locally without hardware:
 # 1. Host unit tests (ASan + UBSan), <= 1024 B stack-frame gate, and ESP32/ESP8266 stub checks
 python3 tests/run_host_tests.py
 
-# 2. Preview multi-chip arduino-cli compilation matrix (5 ESP32 + 2 ESP8266 boards x 15 examples)
+# 2. Preview multi-chip arduino-cli compilation matrix (5 ESP32 + 2 ESP8266 boards x 16 examples)
 python3 tests/compile_all_matrices.py --dry-run
 
 # 3. Run real arduino-cli compilation (requires arduino-cli + esp32:esp32 / esp8266:esp8266 cores)

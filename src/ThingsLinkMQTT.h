@@ -138,6 +138,9 @@ class ThingsLinkMQTT {
   Error clearStoredCredentials() noexcept;
 
   void setTransport(IMqttTransport* transport) noexcept;
+  Error setTransportMode(TransportMode mode,
+                         std::string_view websocketPath = kDefaultMqttWssPath) noexcept;
+  Error configureMqttWssEndpoint(std::string_view wssUri) noexcept;
   void setHttpTransport(IHttpTransport* http) noexcept;
   void setCredentialStorage(ICredentialStorage* storage) noexcept;
   void setCredentialStorage(CallbackCredentialStorage::LoadFn loadFn,
@@ -224,6 +227,18 @@ class ThingsLinkMQTT {
 
   ConnectionState state() const noexcept { return state_; }
   ProvisioningMode provisioningMode() const noexcept { return provisioningMode_; }
+  TransportMode transportMode() const noexcept { return transportMode_; }
+  std::string_view websocketPath() const noexcept {
+#if defined(ARDUINO_ARCH_ESP8266)
+    return std::string_view("", 0);
+#else
+    if (transportMode_ != TransportMode::MqttWss) {
+      return std::string_view("", 0);
+    }
+    return (mqttWsPath_[0] != '\0') ? std::string_view(mqttWsPath_)
+                                    : std::string_view(kDefaultMqttWssPath);
+#endif
+  }
   bool isWifiConnected() const noexcept;
   bool isMqttConnected() const noexcept { return mqttConnected_; }
   bool isTimeSynced() const noexcept;
@@ -457,6 +472,10 @@ class ThingsLinkMQTT {
 
   char mqttHost_[kMaxHostBytes + 1]{};
   std::uint16_t mqttPort_{kDefaultMqttTlsPort};
+  TransportMode transportMode_{TransportMode::MqttTls};
+#if !defined(ARDUINO_ARCH_ESP8266)
+  char mqttWsPath_[kMaxWebsocketPathBytes + 1]{};
+#endif
   char projectCode_[65]{};
   char deviceKey_[65]{};
   char clientId_[kMaxClientIdBytes + 1]{};

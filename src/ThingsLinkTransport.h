@@ -33,6 +33,20 @@ struct MqttConnectConfig {
   std::uint16_t keepAliveSec{kDefaultKeepAliveSec};
   std::uint32_t networkTimeoutMs{kDefaultNetworkTimeoutMs};
   bool cleanSession{true};
+  TransportMode transportMode{TransportMode::MqttTls};
+  const char* websocketPath{nullptr};
+};
+
+struct ParsedMqttWssEndpoint {
+  char host[kMaxHostBytes + 1]{};
+  std::uint16_t port{kDefaultMqttWssPort};
+  char path[kMaxWebsocketPathBytes + 1]{};
+
+  void clear() noexcept {
+    std::memset(host, 0, sizeof(host));
+    port = kDefaultMqttWssPort;
+    std::memset(path, 0, sizeof(path));
+  }
 };
 
 struct TransportEvent {
@@ -123,6 +137,8 @@ inline constexpr int kMbedtlsErrX509InvalidFormat = -0x2180;
 inline constexpr int kEspErrMbedtlsCertPartlyOk = 0x8010;
 inline constexpr int kEspErrMbedtlsX509CrtParseFailed = 0x8015;
 
+bool isValidMqttWebsocketPath(std::string_view path) noexcept;
+Error parseMqttWssUri(std::string_view uri, ParsedMqttWssEndpoint& out) noexcept;
 Error validateMqttConnectConfig(const MqttConnectConfig& cfg) noexcept;
 ClassifiedTransportError classifyEspMqttError(const EspMqttErrorInfo& info) noexcept;
 bool isBearSslCertVerifyError(int bearSslErr) noexcept;
@@ -301,6 +317,7 @@ class Esp32MqttTransport final : public IMqttTransport {
   bool useTls_{true};
 
   char hostBuf_[kMaxHostBytes + 1]{};
+  char wsPathBuf_[kMaxWebsocketPathBytes + 1]{};
   char clientIdBuf_[kMaxClientIdBytes + 1]{};
   char usernameBuf_[kMaxAccessTokenBytes + 66]{};
   char passwordBuf_[kMaxProjectKeyBytes + 1]{};

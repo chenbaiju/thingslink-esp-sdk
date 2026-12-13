@@ -80,6 +80,7 @@ ALL_EXAMPLES = [
     "examples/01.Basic_Connect/mqtt_v2_credentials/mqtt_v2_credentials.ino",
     "examples/01.Basic_Connect/mqtt_auto_certificate/mqtt_auto_certificate.ino",
     "examples/01.Basic_Connect/mqtt_product_register/mqtt_product_register.ino",
+    "examples/01.Basic_Connect/04_Connect_MqttWss/04_Connect_MqttWss.ino",
     "examples/02.WiFi_Provisioning/softap_web_and_api/softap_web_and_api.ino",
     "examples/02.WiFi_Provisioning/ble_prov_security1/ble_prov_security1.ino",
     "examples/03.MQTT_Communicate/property_report_and_set/property_report_and_set.ino",
@@ -409,6 +410,48 @@ def main() -> int:
                         any_error = True
             if run.returncode != 0 or not matched:
                 print(f"[HOST-UNIT] [RUN FAIL] {suite_name} (exit={run.returncode})")
+                any_error = True
+
+        # 5. ESP32 stub-linked transport tests (IDF 5.x and IDF 4.4) under ASan/UBSan.
+        print("[ESP32-STUB] Running Esp32MqttTransport WSS/TLS stub suites...")
+        for idf_major in (5, 4):
+            suite_name = f"test_esp32_transport_wss_idf{idf_major}"
+            binary = build_dir / suite_name
+            compile_cmd = [
+                compiler,
+                *CXX_FLAGS,
+                *ESP32_STUB_DEFINES,
+                f"-DTHINGSLINK_STUB_IDF_MAJOR={idf_major}",
+                f"-I{stubs_dir}",
+                f"-I{src_dir}",
+                str(tests_dir / "test_esp32_transport_wss.cpp"),
+                str(src_dir / "ThingsLinkTransport.cpp"),
+                "-o",
+                str(binary),
+            ]
+            if not run_compile_check(compile_cmd, f"[ESP32-STUB] [BUILD FAIL] {suite_name}"):
+                any_error = True
+                continue
+
+            run = subprocess.run([str(binary)], capture_output=True, text=True)
+            if run.stdout:
+                print(run.stdout, end="")
+            if run.stderr:
+                print(run.stderr, end="", file=sys.stderr)
+
+            matched = False
+            for line in run.stdout.splitlines():
+                m = SUMMARY_RE.match(line.strip())
+                if m:
+                    matched = True
+                    passed = int(m.group(2))
+                    failed = int(m.group(3))
+                    total_passed += passed
+                    total_failed += failed
+                    if failed != 0:
+                        any_error = True
+            if run.returncode != 0 or not matched:
+                print(f"[ESP32-STUB] [RUN FAIL] {suite_name} (exit={run.returncode})")
                 any_error = True
 
     print(f"[HOST-UNIT] [TOTAL] passed={total_passed} failed={total_failed}")

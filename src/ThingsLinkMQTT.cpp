@@ -307,6 +307,147 @@ void ThingsLinkMQTT::setTransport(IMqttTransport* transport) noexcept {
   transport_ = transport;
 }
 
+Error ThingsLinkMQTT::setTransportMode(TransportMode mode,
+                                       std::string_view websocketPath) noexcept {
+  if (mode != TransportMode::MqttTls && mode != TransportMode::MqttWss) {
+    lastError_ = Error::InvalidArgument;
+    return lastError_;
+  }
+#if defined(ARDUINO_ARCH_ESP8266)
+  (void)websocketPath;
+  if (mode == TransportMode::MqttWss) {
+    lastError_ = Error::Unsupported;
+    return lastError_;
+  }
+  lastError_ = Error::Ok;
+  return Error::Ok;
+#else
+  if (mode == TransportMode::MqttWss) {
+    const std::string_view effectivePath =
+        websocketPath.empty() ? std::string_view(kDefaultMqttWssPath) : websocketPath;
+    if (effectivePath.size() > kMaxWebsocketPathBytes) {
+      lastError_ = Error::TooLarge;
+      return lastError_;
+    }
+    if (!isValidMqttWebsocketPath(effectivePath)) {
+      lastError_ = Error::InvalidArgument;
+      return lastError_;
+    }
+    const bool changed = (transportMode_ != TransportMode::MqttWss) ||
+                         (std::string_view(mqttWsPath_) != effectivePath);
+    transportMode_ = TransportMode::MqttWss;
+    std::memcpy(mqttWsPath_, effectivePath.data(), effectivePath.size());
+    mqttWsPath_[effectivePath.size()] = '\0';
+    if (changed) {
+      const bool wasConnected = mqttConnected_;
+      if (transport_ != nullptr &&
+          (mqttConnected_ || state_ == ConnectionState::MqttConnecting ||
+           state_ == ConnectionState::Subscribing || state_ == ConnectionState::TimeSyncing ||
+           state_ == ConnectionState::Ready)) {
+        transport_->disconnect();
+      }
+      mqttConnected_ = false;
+      resetCoreSubscriptions();
+      timeSync_.onDisconnect();
+      mqttFailCount_ = 0;
+      nextMqttAttemptMs_ = 0;
+      stateEnteredMs_ = 0;
+      if (credentialsValid_ && state_ != ConnectionState::Uninitialized &&
+          state_ != ConnectionState::Disconnected) {
+        state_ = ConnectionState::Idle;
+      }
+      if (wasConnected && disconnectCb_ != nullptr) {
+        disconnectCb_(disconnectCtx_);
+      }
+    }
+    lastError_ = Error::Ok;
+    logDebug(LogLevel::Info, "mqtt: transport mode set to wss");
+    return Error::Ok;
+  }
+
+  const bool changed = (transportMode_ != TransportMode::MqttTls);
+  transportMode_ = TransportMode::MqttTls;
+  mqttWsPath_[0] = '\0';
+  if (changed) {
+    const bool wasConnected = mqttConnected_;
+    if (transport_ != nullptr &&
+        (mqttConnected_ || state_ == ConnectionState::MqttConnecting ||
+         state_ == ConnectionState::Subscribing || state_ == ConnectionState::TimeSyncing ||
+         state_ == ConnectionState::Ready)) {
+      transport_->disconnect();
+    }
+    mqttConnected_ = false;
+    resetCoreSubscriptions();
+    timeSync_.onDisconnect();
+    mqttFailCount_ = 0;
+    nextMqttAttemptMs_ = 0;
+    stateEnteredMs_ = 0;
+    if (credentialsValid_ && state_ != ConnectionState::Uninitialized &&
+        state_ != ConnectionState::Disconnected) {
+      state_ = ConnectionState::Idle;
+    }
+    if (wasConnected && disconnectCb_ != nullptr) {
+      disconnectCb_(disconnectCtx_);
+    }
+  }
+  lastError_ = Error::Ok;
+  logDebug(LogLevel::Info, "mqtt: transport mode set to mqtts");
+  return Error::Ok;
+#endif
+}
+
+Error ThingsLinkMQTT::configureMqttWssEndpoint(std::string_view wssUri) noexcept {
+#if defined(ARDUINO_ARCH_ESP8266)
+  (void)wssUri;
+  lastError_ = Error::Unsupported;
+  return lastError_;
+#else
+  ParsedMqttWssEndpoint ep{};
+  const Error parseErr = parseMqttWssUri(wssUri, ep);
+  if (parseErr != Error::Ok) {
+    lastError_ = parseErr;
+    return parseErr;
+  }
+
+  const bool endpointChanged = (std::string_view(mqttHost_) != std::string_view(ep.host)) ||
+                               (mqttPort_ != ep.port) ||
+                               (transportMode_ != TransportMode::MqttWss) ||
+                               (std::string_view(mqttWsPath_) != std::string_view(ep.path));
+
+  std::memcpy(mqttHost_, ep.host, std::strlen(ep.host) + 1);
+  mqttPort_ = ep.port;
+  transportMode_ = TransportMode::MqttWss;
+  std::memcpy(mqttWsPath_, ep.path, std::strlen(ep.path) + 1);
+
+  if (endpointChanged) {
+    const bool wasConnected = mqttConnected_;
+    if (transport_ != nullptr &&
+        (mqttConnected_ || state_ == ConnectionState::MqttConnecting ||
+         state_ == ConnectionState::Subscribing || state_ == ConnectionState::TimeSyncing ||
+         state_ == ConnectionState::Ready)) {
+      transport_->disconnect();
+    }
+    mqttConnected_ = false;
+    resetCoreSubscriptions();
+    timeSync_.reset();
+    mqttFailCount_ = 0;
+    nextMqttAttemptMs_ = 0;
+    stateEnteredMs_ = 0;
+    if (credentialsValid_ && state_ != ConnectionState::Uninitialized &&
+        state_ != ConnectionState::Disconnected) {
+      state_ = ConnectionState::Idle;
+    }
+    if (wasConnected && disconnectCb_ != nullptr) {
+      disconnectCb_(disconnectCtx_);
+    }
+  }
+
+  lastError_ = Error::Ok;
+  logDebug(LogLevel::Info, "mqtt: wss endpoint configured");
+  return Error::Ok;
+#endif
+}
+
 void ThingsLinkMQTT::setHttpTransport(IHttpTransport* http) noexcept {
   httpTransport_ = http;
   certClient_.setTransport(http);
@@ -1460,7 +1601,16 @@ void ThingsLinkMQTT::startMqttConnect(std::uint64_t nowMs) noexcept {
     cfg.username = legacyUser_;
     cfg.password = accessToken_;
   }
-  cfg.useTls = !allowPlaintextTcp_;
+  cfg.transportMode = transportMode_;
+#if !defined(ARDUINO_ARCH_ESP8266)
+  cfg.websocketPath = (transportMode_ == TransportMode::MqttWss)
+                          ? ((mqttWsPath_[0] != '\0') ? mqttWsPath_ : kDefaultMqttWssPath)
+                          : nullptr;
+#else
+  cfg.websocketPath = nullptr;
+#endif
+  // WSS always mandates TLS; allowPlaintextTcp_ must never downgrade WSS to plaintext ws://.
+  cfg.useTls = (transportMode_ == TransportMode::MqttWss) ? true : !allowPlaintextTcp_;
   cfg.allowInsecureSkipVerify = allowInsecureTls_;
   cfg.caCertPem = caCertPem_;
   cfg.keepAliveSec = kDefaultKeepAliveSec;
@@ -1872,7 +2022,7 @@ void ThingsLinkMQTT::processDelayedTasks(std::uint64_t nowMs) noexcept {
 }
 
 void ThingsLinkMQTT::loop() noexcept {
-  const std::uint64_t nowMs = getMonotonicMs();
+  std::uint64_t nowMs = getMonotonicMs();
 
   const bool dynamicProvActive =
       !credentialsValid_ &&
@@ -1958,6 +2108,10 @@ void ThingsLinkMQTT::loop() noexcept {
   if (transport_ != nullptr) {
     transport_->poll(&ThingsLinkMQTT::onTransportEventThunk, this);
   }
+  const std::uint64_t postPollMs = getMonotonicMs();
+  if (postPollMs > nowMs) {
+    nowMs = postPollMs;
+  }
 
   // 2b. Watchdogs for stalled MqttConnecting / Subscribing states.
   if (state_ == ConnectionState::MqttConnecting &&
@@ -1986,6 +2140,8 @@ void ThingsLinkMQTT::loop() noexcept {
     if (state_ == ConnectionState::Ready && !timeSync_.isSynced(nowMs)) {
       state_ = ConnectionState::TimeSyncing;
       logDebug(LogLevel::Warn, "mqtt: time lease expired, re-syncing");
+    } else if (state_ == ConnectionState::TimeSyncing && timeSync_.isSynced(nowMs)) {
+      tryPromoteToReady(nowMs);
     }
     if (timeSync_.needsSync(nowMs)) {
       (void)trySendTimeSyncRequest(nowMs);

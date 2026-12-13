@@ -31,6 +31,7 @@ EXAMPLES = [
     "examples/01.Basic_Connect/mqtt_v2_credentials",
     "examples/01.Basic_Connect/mqtt_auto_certificate",
     "examples/01.Basic_Connect/mqtt_product_register",
+    "examples/01.Basic_Connect/04_Connect_MqttWss",
     "examples/02.WiFi_Provisioning/softap_web_and_api",
     "examples/02.WiFi_Provisioning/ble_prov_security1",
     "examples/03.MQTT_Communicate/property_report_and_set",

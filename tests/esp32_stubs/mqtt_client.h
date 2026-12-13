@@ -34,7 +34,9 @@ typedef enum {
 typedef enum {
   MQTT_TRANSPORT_UNKNOWN = 0,
   MQTT_TRANSPORT_OVER_TCP,
-  MQTT_TRANSPORT_OVER_SSL
+  MQTT_TRANSPORT_OVER_SSL,
+  MQTT_TRANSPORT_OVER_WS,
+  MQTT_TRANSPORT_OVER_WSS
 } esp_mqtt_transport_t;
 
 typedef enum {
@@ -145,6 +147,7 @@ typedef struct {
   esp_err_t (*crt_bundle_attach)(void* conf);
   bool skip_cert_common_name_check;
   esp_mqtt_transport_t transport;
+  const char* path;
   int buffer_size;
   int out_buffer_size;
   int network_timeout_ms;

@@ -16,21 +16,39 @@
 namespace thingslink::esp {
 namespace {
 
-bool isValidHostString(const char* host) noexcept {
-  if (host == nullptr) {
+int hexDigitValue(char c) noexcept {
+  if (c >= '0' && c <= '9') {
+    return c - '0';
+  }
+  if (c >= 'a' && c <= 'f') {
+    return 10 + (c - 'a');
+  }
+  if (c >= 'A' && c <= 'F') {
+    return 10 + (c - 'A');
+  }
+  return -1;
+}
+
+bool hasOnlyValidHostChars(std::string_view host) noexcept {
+  if (host.empty()) {
     return false;
   }
-  const std::size_t len = std::strlen(host);
-  if (len == 0 || len > kMaxHostBytes) {
-    return false;
-  }
-  for (std::size_t i = 0; i < len; ++i) {
-    const unsigned char c = static_cast<unsigned char>(host[i]);
-    if (c <= 0x20U || c >= 0x7FU || c == '/' || c == ':') {
+  for (char ch : host) {
+    const unsigned char c = static_cast<unsigned char>(ch);
+    if (c <= 0x20U || c >= 0x7FU || c == '/' || c == ':' || c == '@' || c == '?' || c == '#' ||
+        c == '\\' || c == '%') {
       return false;
     }
   }
   return true;
+}
+
+bool isValidHostString(const char* host) noexcept {
+  if (host == nullptr) {
+    return false;
+  }
+  const std::string_view view(host);
+  return !view.empty() && view.size() <= kMaxHostBytes && hasOnlyValidHostChars(view);
 }
 
 bool isNonEmptyBounded(const char* str, std::size_t maxLen) noexcept {
@@ -42,6 +60,106 @@ bool isNonEmptyBounded(const char* str, std::size_t maxLen) noexcept {
 }
 
 }  // namespace
+
+bool isValidMqttWebsocketPath(std::string_view path) noexcept {
+  if (path.empty() || path.size() > kMaxWebsocketPathBytes || path.front() != '/') {
+    return false;
+  }
+  for (std::size_t i = 0; i < path.size(); ++i) {
+    const unsigned char c = static_cast<unsigned char>(path[i]);
+    if (c <= 0x20U || c >= 0x7FU || c == '?' || c == '#' || c == '\\' || c == '@') {
+      return false;
+    }
+    if (c == '%') {
+      if (i + 2U >= path.size()) {
+        return false;
+      }
+      const int hi = hexDigitValue(path[i + 1U]);
+      const int lo = hexDigitValue(path[i + 2U]);
+      if (hi < 0 || lo < 0) {
+        return false;
+      }
+      const unsigned char decoded = static_cast<unsigned char>((hi << 4) | lo);
+      if (decoded <= 0x1FU || (decoded >= 0x7FU && decoded <= 0x9FU)) {
+        return false;
+      }
+      i += 2U;
+    }
+  }
+  return true;
+}
+
+Error parseMqttWssUri(std::string_view uri, ParsedMqttWssEndpoint& out) noexcept {
+  out.clear();
+  // Exact lowercase "wss://" required; never silently downgrade ws:// or accept mixed-case schemes.
+  if (uri.size() < 7U || uri.substr(0, 6) != "wss://") {
+    return Error::InvalidArgument;
+  }
+  for (char ch : uri) {
+    const unsigned char c = static_cast<unsigned char>(ch);
+    if (c <= 0x20U || c >= 0x7FU || c == '@' || c == '?' || c == '#' || c == '\\') {
+      return Error::InvalidArgument;
+    }
+  }
+
+  const std::string_view rest = uri.substr(6);
+  const std::size_t slashPos = rest.find('/');
+  const std::string_view authority =
+      (slashPos == std::string_view::npos) ? rest : rest.substr(0, slashPos);
+  const std::string_view rawPath =
+      (slashPos == std::string_view::npos) ? std::string_view{} : rest.substr(slashPos);
+  if (authority.empty()) {
+    return Error::InvalidArgument;
+  }
+
+  std::string_view host = authority;
+  std::uint16_t port = kDefaultMqttWssPort;
+  const std::size_t colonPos = authority.find(':');
+  if (colonPos != std::string_view::npos) {
+    if (authority.find(':', colonPos + 1U) != std::string_view::npos) {
+      return Error::InvalidArgument;
+    }
+    host = authority.substr(0, colonPos);
+    const std::string_view portStr = authority.substr(colonPos + 1U);
+    if (portStr.empty() || portStr.size() > 5U || portStr.front() == '0') {
+      return Error::InvalidArgument;
+    }
+    std::uint32_t portVal = 0U;
+    for (char ch : portStr) {
+      if (ch < '0' || ch > '9') {
+        return Error::InvalidArgument;
+      }
+      portVal = portVal * 10U + static_cast<std::uint32_t>(ch - '0');
+    }
+    if (portVal == 0U || portVal > 65535U) {
+      return Error::InvalidArgument;
+    }
+    port = static_cast<std::uint16_t>(portVal);
+  }
+
+  if (!hasOnlyValidHostChars(host)) {
+    return Error::InvalidArgument;
+  }
+  if (host.size() > kMaxHostBytes) {
+    return Error::TooLarge;
+  }
+
+  const std::string_view effectivePath =
+      rawPath.empty() ? std::string_view(kDefaultMqttWssPath) : rawPath;
+  if (effectivePath.size() > kMaxWebsocketPathBytes) {
+    return Error::TooLarge;
+  }
+  if (!isValidMqttWebsocketPath(effectivePath)) {
+    return Error::InvalidArgument;
+  }
+
+  std::memcpy(out.host, host.data(), host.size());
+  out.host[host.size()] = '\0';
+  out.port = port;
+  std::memcpy(out.path, effectivePath.data(), effectivePath.size());
+  out.path[effectivePath.size()] = '\0';
+  return Error::Ok;
+}
 
 Error validateMqttConnectConfig(const MqttConnectConfig& cfg) noexcept {
   if (!isValidHostString(cfg.host) || cfg.port == 0U) {
@@ -56,6 +174,19 @@ Error validateMqttConnectConfig(const MqttConnectConfig& cfg) noexcept {
   }
   if (cfg.keepAliveSec == 0U || cfg.networkTimeoutMs == 0U) {
     return Error::InvalidArgument;
+  }
+  if (cfg.transportMode != TransportMode::MqttTls &&
+      cfg.transportMode != TransportMode::MqttWss) {
+    return Error::InvalidArgument;
+  }
+  if (cfg.transportMode == TransportMode::MqttWss) {
+    if (!cfg.useTls) {
+      return Error::TlsFailed;
+    }
+    if (cfg.websocketPath != nullptr && cfg.websocketPath[0] != '\0' &&
+        !isValidMqttWebsocketPath(std::string_view(cfg.websocketPath))) {
+      return Error::InvalidArgument;
+    }
   }
   if (cfg.useTls && !cfg.allowInsecureSkipVerify &&
       cfg.caCertPem != nullptr && cfg.caCertPem[0] == '\0') {
@@ -255,6 +386,11 @@ void StreamMqttTransport::failAndEmitDisconnect(TransportEventCallback cb,
 }
 
 Error StreamMqttTransport::connect(const MqttConnectConfig& cfg) noexcept {
+  // StreamMqttTransport (ESP8266/8285 BearSSL stream engine) does not implement MQTT over WSS;
+  // fail-closed immediately rather than silently downgrading to TCP/TLS or plaintext ws://.
+  if (cfg.transportMode == TransportMode::MqttWss) {
+    return Error::Unsupported;
+  }
   const Error validErr = validateMqttConnectConfig(cfg);
   if (validErr != Error::Ok) {
     return validErr;
@@ -849,16 +985,27 @@ Error Esp32MqttTransport::connect(const MqttConnectConfig& cfg) noexcept {
 
   disconnect();
 
+  const bool isWss = (cfg.transportMode == TransportMode::MqttWss);
+  const char* effectiveWsPath =
+      (cfg.websocketPath != nullptr && cfg.websocketPath[0] != '\0') ? cfg.websocketPath
+                                                                     : kDefaultMqttWssPath;
+  const std::size_t wsPathLen = isWss ? std::strlen(effectiveWsPath) : 0U;
   const std::size_t hostLen = std::strlen(cfg.host);
   const std::size_t clientIdLen = std::strlen(cfg.clientId);
   const std::size_t userLen = std::strlen(cfg.username);
   const std::size_t passLen = std::strlen(cfg.password);
   if (hostLen > kMaxHostBytes || clientIdLen > kMaxClientIdBytes ||
+      (isWss && wsPathLen > kMaxWebsocketPathBytes) ||
       userLen >= sizeof(usernameBuf_) || passLen >= sizeof(passwordBuf_)) {
     return Error::BufferTooSmall;
   }
 
   std::memcpy(hostBuf_, cfg.host, hostLen + 1);
+  if (isWss) {
+    std::memcpy(wsPathBuf_, effectiveWsPath, wsPathLen + 1);
+  } else {
+    wsPathBuf_[0] = '\0';
+  }
   std::memcpy(clientIdBuf_, cfg.clientId, clientIdLen + 1);
   std::memcpy(usernameBuf_, cfg.username, userLen + 1);
   std::memcpy(passwordBuf_, cfg.password, passLen + 1);
@@ -870,7 +1017,13 @@ Error Esp32MqttTransport::connect(const MqttConnectConfig& cfg) noexcept {
 #if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 0, 0)
   idfCfg.broker.address.hostname = hostBuf_;
   idfCfg.broker.address.port = cfg.port;
-  idfCfg.broker.address.transport = cfg.useTls ? MQTT_TRANSPORT_OVER_SSL : MQTT_TRANSPORT_OVER_TCP;
+  if (isWss) {
+    idfCfg.broker.address.transport = MQTT_TRANSPORT_OVER_WSS;
+    idfCfg.broker.address.path = wsPathBuf_;
+  } else {
+    idfCfg.broker.address.transport =
+        cfg.useTls ? MQTT_TRANSPORT_OVER_SSL : MQTT_TRANSPORT_OVER_TCP;
+  }
   if (cfg.useTls) {
     if (cfg.caCertPem != nullptr) {
       idfCfg.broker.verification.certificate = cfg.caCertPem;
@@ -900,7 +1053,12 @@ Error Esp32MqttTransport::connect(const MqttConnectConfig& cfg) noexcept {
 #else
   idfCfg.host = hostBuf_;
   idfCfg.port = cfg.port;
-  idfCfg.transport = cfg.useTls ? MQTT_TRANSPORT_OVER_SSL : MQTT_TRANSPORT_OVER_TCP;
+  if (isWss) {
+    idfCfg.transport = MQTT_TRANSPORT_OVER_WSS;
+    idfCfg.path = wsPathBuf_;
+  } else {
+    idfCfg.transport = cfg.useTls ? MQTT_TRANSPORT_OVER_SSL : MQTT_TRANSPORT_OVER_TCP;
+  }
   if (cfg.useTls) {
     if (cfg.caCertPem != nullptr) {
       idfCfg.cert_pem = cfg.caCertPem;

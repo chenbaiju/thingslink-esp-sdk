@@ -145,6 +145,8 @@ class MockMqttTransport final : public IMqttTransport {
   bool lastUseTls{false};
   bool lastAllowInsecure{false};
   const char* lastCaCert{nullptr};
+  TransportMode lastTransportMode{TransportMode::MqttTls};
+  std::string lastWebsocketPath;
 
   std::vector<PublishedFrame> published;
   std::vector<SubscribedRecord> subscribed;
@@ -161,6 +163,8 @@ class MockMqttTransport final : public IMqttTransport {
     lastUseTls = cfg.useTls;
     lastAllowInsecure = cfg.allowInsecureSkipVerify;
     lastCaCert = cfg.caCertPem;
+    lastTransportMode = cfg.transportMode;
+    lastWebsocketPath = cfg.websocketPath ? cfg.websocketPath : "";
     if (nextConnectResult != Error::Ok) {
       return nextConnectResult;
     }
@@ -1507,6 +1511,287 @@ void testIdentityBrokerIsolationAndSetTransportReset() {
   CHECK(client.state() == ConnectionState::MqttConnecting);
 }
 
+void testWssUriParsingAndValidation() {
+  ParsedMqttWssEndpoint ep{};
+
+  // Positives: default port (443) + default path ("/mqtt")
+  CHECK(parseMqttWssUri("wss://mqtt.example.thingslink.io", ep) == Error::Ok);
+  CHECK(std::string_view(ep.host) == "mqtt.example.thingslink.io");
+  CHECK(ep.port == kDefaultMqttWssPort);
+  CHECK(std::string_view(ep.path) == "/mqtt");
+
+  // Explicit 443 + /mqtt
+  CHECK(parseMqttWssUri("wss://mqtt.example.thingslink.io:443/mqtt", ep) == Error::Ok);
+  CHECK(std::string_view(ep.host) == "mqtt.example.thingslink.io");
+  CHECK(ep.port == 443U);
+  CHECK(std::string_view(ep.path) == "/mqtt");
+
+  // Custom IPv4, port, and multi-segment path + valid percent encoding
+  CHECK(parseMqttWssUri("wss://192.168.2.115:18444/edge/v1%2Fmqtt", ep) == Error::Ok);
+  CHECK(std::string_view(ep.host) == "192.168.2.115");
+  CHECK(ep.port == 18444U);
+  CHECK(std::string_view(ep.path) == "/edge/v1%2Fmqtt");
+
+  // Explicit root "/" path and max port 65535
+  CHECK(parseMqttWssUri("wss://broker.example.com:65535/", ep) == Error::Ok);
+  CHECK(std::string_view(ep.host) == "broker.example.com");
+  CHECK(ep.port == 65535U);
+  CHECK(std::string_view(ep.path) == "/");
+
+  // Exact boundary lengths: host == kMaxHostBytes, path == kMaxWebsocketPathBytes
+  const std::string maxHost(kMaxHostBytes, 'a');
+  const std::string maxPath = "/" + std::string(kMaxWebsocketPathBytes - 1U, 'p');
+  CHECK(parseMqttWssUri("wss://" + maxHost + maxPath, ep) == Error::Ok);
+  CHECK(std::string_view(ep.host) == maxHost);
+  CHECK(std::string_view(ep.path) == maxPath);
+
+  // Negatives: wrong schemes (never downgrade ws:// or accept uppercase WSS://)
+  const char* const badUris[] = {
+      "",
+      "ws://mqtt.example.thingslink.io/mqtt",
+      "WSS://mqtt.example.thingslink.io/mqtt",
+      "Wss://mqtt.example.thingslink.io/mqtt",
+      "mqtts://mqtt.example.thingslink.io:8883",
+      "https://mqtt.example.thingslink.io/mqtt",
+      "wss://",
+      "wss:///mqtt",
+      "wss://:443/mqtt",
+      "wss://mqtt.example.thingslink.io:/mqtt",
+      "wss://mqtt.example.thingslink.io:",
+      "wss://mqtt.example.thingslink.io:0/mqtt",
+      "wss://mqtt.example.thingslink.io:0443/mqtt",
+      "wss://mqtt.example.thingslink.io:65536/mqtt",
+      "wss://mqtt.example.thingslink.io:99999/mqtt",
+      "wss://mqtt.example.thingslink.io:abc/mqtt",
+      "wss://mqtt.example.thingslink.io:+443/mqtt",
+      "wss://mqtt.example.thingslink.io:-1/mqtt",
+      "wss://mqtt.example.thingslink.io:443:80/mqtt",
+      "wss://user:pass@mqtt.example.thingslink.io/mqtt",
+      "wss://user@mqtt.example.thingslink.io/mqtt",
+      "wss://mqtt.example.thingslink.io/mqtt?foo=bar",
+      "wss://mqtt.example.thingslink.io/mqtt#frag",
+      "wss://mqtt.example.thingslink.io\\mqtt",
+      "wss://mqtt.example.thingslink.io/mq\\tt",
+      "wss://mqtt.example.thingslink.io/mqtt ",
+      " wss://mqtt.example.thingslink.io/mqtt",
+      "wss://mqtt.example.thingslink.io/mq\ttt",
+      "wss://mqtt.example.thingslink.io/mqtt\r\n",
+      "wss://mqtt.example.thingslink.io/mqtt\n",
+      "wss://mqtt.example.thingslink.io/mqtt\x7f",
+      "wss://mqtt.example.thingslink.io/mqtt\x80",
+      "wss://mqtt.example.thingslink.io/mqtt%00",
+      "wss://mqtt.example.thingslink.io/mqtt%0a",
+      "wss://mqtt.example.thingslink.io/mqtt%0D",
+      "wss://mqtt.example.thingslink.io/mqtt%1f",
+      "wss://mqtt.example.thingslink.io/mqtt%7f",
+      "wss://mqtt.example.thingslink.io/mqtt%80",
+      "wss://mqtt.example.thingslink.io/mqtt%",
+      "wss://mqtt.example.thingslink.io/mqtt%2",
+      "wss://mqtt.example.thingslink.io/mqtt%ZZ",
+      "wss://bad%20host/mqtt",
+  };
+  for (const char* bad : badUris) {
+    CHECK(parseMqttWssUri(bad, ep) != Error::Ok);
+    CHECK(ep.host[0] == '\0');
+    CHECK(ep.path[0] == '\0');
+  }
+
+  // Embedded NUL byte
+  const std::string nulUri("wss://mqtt.example.thingslink.io/mq\0tt", 38);
+  CHECK(parseMqttWssUri(nulUri, ep) == Error::InvalidArgument);
+
+  // Overlong host and overlong path
+  const std::string tooLongHost(kMaxHostBytes + 1U, 'a');
+  CHECK(parseMqttWssUri("wss://" + tooLongHost + "/mqtt", ep) == Error::TooLarge);
+  const std::string tooLongPath = "/" + std::string(kMaxWebsocketPathBytes, 'p');
+  CHECK(parseMqttWssUri("wss://mqtt.example.thingslink.io" + tooLongPath, ep) == Error::TooLarge);
+
+  // validateMqttConnectConfig checks
+  MqttConnectConfig cfg{};
+  cfg.host = kHost;
+  cfg.port = kDefaultMqttTlsPort;
+  cfg.clientId = "tl-esp-proj_1-dev_01";
+  cfg.username = kAccessToken;
+  cfg.password = kProjectKey;
+  cfg.useTls = true;
+  CHECK(validateMqttConnectConfig(cfg) == Error::Ok);
+
+  // WSS with TLS enabled: nullptr, empty, and explicit valid path all pass
+  cfg.transportMode = TransportMode::MqttWss;
+  cfg.port = kDefaultMqttWssPort;
+  cfg.websocketPath = nullptr;
+  CHECK(validateMqttConnectConfig(cfg) == Error::Ok);
+  cfg.websocketPath = "";
+  CHECK(validateMqttConnectConfig(cfg) == Error::Ok);
+  cfg.websocketPath = "/mqtt";
+  CHECK(validateMqttConnectConfig(cfg) == Error::Ok);
+
+  // WSS with useTls=false MUST be rejected (never downgrade to ws://)
+  cfg.useTls = false;
+  CHECK(validateMqttConnectConfig(cfg) == Error::TlsFailed);
+  cfg.useTls = true;
+
+  // WSS with invalid paths MUST be rejected
+  cfg.websocketPath = "mqtt";
+  CHECK(validateMqttConnectConfig(cfg) == Error::InvalidArgument);
+  cfg.websocketPath = "/mqtt?x=1";
+  CHECK(validateMqttConnectConfig(cfg) == Error::InvalidArgument);
+  cfg.websocketPath = "/mqtt#frag";
+  CHECK(validateMqttConnectConfig(cfg) == Error::InvalidArgument);
+  cfg.websocketPath = "/mqtt%0a";
+  CHECK(validateMqttConnectConfig(cfg) == Error::InvalidArgument);
+  cfg.websocketPath = tooLongPath.c_str();
+  CHECK(validateMqttConnectConfig(cfg) == Error::InvalidArgument);
+}
+
+void testThingsLinkMqttWssStateMachine() {
+  FakePlatform plat;
+  MockMqttTransport transport;
+  ThingsLinkMQTT client(&transport, plat.hooks());
+
+  // 1. Default mode is MqttTls on 8883
+  CHECK(client.transportMode() == TransportMode::MqttTls);
+  CHECK(client.websocketPath().empty());
+  CHECK(client.configureV2Credentials(kHost, kAccessToken, kProjectKey, kDeviceKey) == Error::Ok);
+  driveToReady(client, transport, plat);
+  CHECK(transport.lastTransportMode == TransportMode::MqttTls);
+  CHECK(transport.lastPort == kDefaultMqttTlsPort);
+  CHECK(transport.lastWebsocketPath.empty());
+  CHECK(transport.lastUseTls);
+
+  // 2. Live switch while Ready via configureMqttWssEndpoint() disconnects and reconnects via WSS
+  int disconnectCount = 0;
+  client.onDisconnect([](void* ctx) { ++(*static_cast<int*>(ctx)); }, &disconnectCount);
+  const int discBefore = transport.disconnectCalls;
+  CHECK(client.configureMqttWssEndpoint("wss://wss.thingslink.io:8443/custom") == Error::Ok);
+  CHECK(transport.disconnectCalls == discBefore + 1);
+  CHECK(disconnectCount == 1);
+  CHECK(!client.isMqttConnected());
+  CHECK(!client.isTimeSynced());
+  CHECK(client.state() == ConnectionState::Idle);
+  CHECK(client.transportMode() == TransportMode::MqttWss);
+  CHECK(client.websocketPath() == "/custom");
+
+  driveToReady(client, transport, plat);
+  CHECK(transport.lastHost == "wss.thingslink.io");
+  CHECK(transport.lastPort == 8443U);
+  CHECK(transport.lastTransportMode == TransportMode::MqttWss);
+  CHECK(transport.lastWebsocketPath == "/custom");
+  CHECK(transport.lastUseTls);
+
+  // 3. Invalid URI while Ready is rejected atomically without disturbing active WSS session
+  const int discBeforeBad = transport.disconnectCalls;
+  CHECK(client.configureMqttWssEndpoint("ws://evil.example/mqtt") == Error::InvalidArgument);
+  CHECK(transport.disconnectCalls == discBeforeBad);
+  CHECK(client.isReady());
+  CHECK(client.transportMode() == TransportMode::MqttWss);
+  CHECK(client.websocketPath() == "/custom");
+
+  // 4. allowPlaintextTcp=true MUST NEVER downgrade WSS to plaintext ws://
+  client.allowInsecureDevelopment(/*allowInsecureTls=*/false, /*allowPlaintextTcp=*/true);
+  CHECK(client.reconnect() == Error::Ok);
+  driveToReady(client, transport, plat);
+  CHECK(transport.lastTransportMode == TransportMode::MqttWss);
+  CHECK(transport.lastHost == "wss.thingslink.io");
+  CHECK(transport.lastPort == 8443U);
+  CHECK(transport.lastWebsocketPath == "/custom");
+  CHECK(transport.lastUseTls);
+
+  // 5. Credential rotation preserves WSS transport & path
+  CHECK(client.updateCredentials(kAccessToken2, kProjectKey) == Error::Ok);
+  driveToReady(client, transport, plat);
+  CHECK(transport.lastTransportMode == TransportMode::MqttWss);
+  CHECK(transport.lastHost == "wss.thingslink.io");
+  CHECK(transport.lastPort == 8443U);
+  CHECK(transport.lastWebsocketPath == "/custom");
+  CHECK(transport.lastUseTls);
+
+  // 6. setTransportMode() with empty path defaults to "/mqtt", invalid path rejected
+  CHECK(client.setTransportMode(TransportMode::MqttWss, "no_leading_slash") ==
+        Error::InvalidArgument);
+  CHECK(client.websocketPath() == "/custom");
+  CHECK(client.setTransportMode(TransportMode::MqttWss, "") == Error::Ok);
+  CHECK(client.websocketPath() == "/mqtt");
+  driveToReady(client, transport, plat);
+  CHECK(transport.lastTransportMode == TransportMode::MqttWss);
+  CHECK(transport.lastWebsocketPath == "/mqtt");
+  CHECK(transport.lastUseTls);
+
+  // 7. Switching back to MqttTls clears websocketPath and honors allowPlaintextTcp on MQTTS
+  CHECK(client.setTransportMode(TransportMode::MqttTls) == Error::Ok);
+  CHECK(client.transportMode() == TransportMode::MqttTls);
+  CHECK(client.websocketPath().empty());
+  client.loop();
+  CHECK(transport.lastTransportMode == TransportMode::MqttTls);
+  CHECK(transport.lastWebsocketPath.empty());
+  CHECK(!transport.lastUseTls);  // allowPlaintextTcp=true applies only to MqttTls
+
+  // 8. Composable with Project Certificate provisioning mode
+  client.allowInsecureDevelopment(false, false);
+  CHECK(client.configureProjectCertificate(kHost, "https://api.thingslink.io", kProjectKey,
+                                           kDeviceKey) == Error::Ok);
+  CHECK(client.configureMqttWssEndpoint("wss://prov-wss.thingslink.io") == Error::Ok);
+  CHECK(client.state() == ConnectionState::ProvisioningCredentials);
+  CHECK(client.transportMode() == TransportMode::MqttWss);
+  CHECK(client.websocketPath() == "/mqtt");
+
+  // 9. Regression: monotonic clock advancing inside transport.poll() (e.g. during Serial logging
+  //    in onTimeSynced/onReady) MUST NOT cause loop() to demote Ready back to TimeSyncing!
+  {
+    FakePlatform clockPlat;
+    MockMqttTransport tr;
+    ThingsLinkMQTT c(&tr, clockPlat.hooks());
+    CHECK(c.configureV2Credentials(kHost, kAccessToken, kProjectKey, kDeviceKey) == Error::Ok);
+    CHECK(c.configureMqttWssEndpoint("wss://wss.thingslink.io/mqtt") == Error::Ok);
+    c.loop();
+    const std::size_t subStart = tr.subscribed.size();
+    tr.pushEvent(TransportEventType::Connected);
+    clockPlat.nowMs += 10;
+    c.loop();
+    for (std::size_t i = 0; i < 4; ++i) {
+      tr.pushEvent(TransportEventType::Subscribed, tr.subscribed[subStart + i].packetId, 1U);
+    }
+    clockPlat.nowMs += 10;
+    c.loop();
+    const std::string nonce = extractJsonStringField(tr.published.back().payload, "requestId");
+
+    // Advance monotonic clock inside onTimeSynced callback (simulating 1ms tick crossing during poll)
+    c.onTimeSynced([](void* ctx) { static_cast<FakePlatform*>(ctx)->nowMs += 2; }, &clockPlat);
+    // Also advance monotonic clock before transport delivers the TimeReply inside the same loop()
+    tr.pushEvent(TransportEventType::Published, 999);
+    tr.pushMessage("tc/v1/proj_1/dev_01/down/time/reply",
+                   "{\"requestId\":\"" + nonce + "\",\"serverTimeMs\":" +
+                       std::to_string(kBaseServerUtcMs) + ",\"resolutionMs\":1}");
+    // Force getMonotonicMs() to advance inside poll via onTimeSynced/logging hook
+    struct TickAdvancer {
+      FakePlatform* p;
+      static std::uint64_t tick(void* ctx) noexcept {
+        auto* self = static_cast<TickAdvancer*>(ctx);
+        return ++self->p->nowMs;
+      }
+    } adv{&clockPlat};
+    PlatformHooks tickingHooks = clockPlat.hooks();
+    tickingHooks.monotonicMs = &TickAdvancer::tick;
+    tickingHooks.ctx = &adv;
+    // Restore original hooks for wifi/random, only monotonicMs ticks +1 per call
+    tickingHooks.fillRandom = [](std::uint8_t* b, std::size_t l, void* ctx) noexcept {
+      return FakePlatform::fillRandom(b, l, static_cast<TickAdvancer*>(ctx)->p);
+    };
+    tickingHooks.wifiIsConnected = [](void* ctx) noexcept {
+      return FakePlatform::wifiIsConnected(static_cast<TickAdvancer*>(ctx)->p);
+    };
+    tickingHooks.log = [](LogLevel lv, const char* m, void* ctx) noexcept {
+      FakePlatform::log(lv, m, static_cast<TickAdvancer*>(ctx)->p);
+    };
+    c.setPlatformHooks(tickingHooks);
+
+    c.loop();
+    CHECK(c.state() == ConnectionState::Ready);
+    CHECK(c.isReady());
+    CHECK(c.isTimeSynced());
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -1522,6 +1807,8 @@ int main() {
   testZeroSecretLoggingAudit();
   testWifiFlapPreservesBackoffAndWatchdogs();
   testIdentityBrokerIsolationAndSetTransportReset();
+  testWssUriParsingAndValidation();
+  testThingsLinkMqttWssStateMachine();
 
   std::printf("[SUITE] test_mqtt_client: passed=%d failed=%d\n", gPassed, gFailed);
   return gFailed == 0 ? 0 : 1;

@@ -39,6 +39,9 @@ inline constexpr std::uint64_t kMaxPropertyModelVersionPart = 2147483647ULL;
 inline constexpr std::uint64_t kMaxEventModelVersionPart = 65535ULL;
 
 inline constexpr std::uint16_t kDefaultMqttTlsPort = 8883U;
+inline constexpr std::uint16_t kDefaultMqttWssPort = 443U;
+inline constexpr std::size_t kMaxWebsocketPathBytes = 128U;
+inline constexpr const char* kDefaultMqttWssPath = "/mqtt";
 inline constexpr std::uint16_t kDefaultKeepAliveSec = 60U;
 inline constexpr std::uint32_t kDefaultNetworkTimeoutMs = 10000U;
 inline constexpr std::uint32_t kMqttConnectTimeoutMs = 15000U;
@@ -150,6 +153,11 @@ enum class ConnectionState : std::uint8_t {
   Disconnected,
   ProvisioningCredentials,
   ProvisioningFailed
+};
+
+enum class TransportMode : std::uint8_t {
+  MqttTls = 0,
+  MqttWss
 };
 
 enum class ProvisioningMode : std::uint8_t {

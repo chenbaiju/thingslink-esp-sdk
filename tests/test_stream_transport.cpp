@@ -852,6 +852,25 @@ void testHttpUrlAndStrictMqttRegressions() {
             events[0].packetId == 7 && events[0].grantedQos == 0x80U);
     }
   }
+
+  // 5e. WSS fail-closed: StreamMqttTransport MUST return Error::Unsupported without opening stream
+  {
+    MockByteStream stream;
+    StreamMqttTransport tr(&stream);
+    MqttConnectConfig wssCfg = defaultMqttCfg();
+    wssCfg.port = kDefaultMqttWssPort;
+    wssCfg.transportMode = TransportMode::MqttWss;
+    wssCfg.websocketPath = "/mqtt";
+    wssCfg.useTls = true;
+    CHECK(tr.connect(wssCfg) == Error::Unsupported);
+    CHECK(stream.connectCalls == 0);
+    CHECK(!tr.isConnected());
+
+    // Even with useTls=false, StreamMqttTransport still fails closed with Error::Unsupported
+    wssCfg.useTls = false;
+    CHECK(tr.connect(wssCfg) == Error::Unsupported);
+    CHECK(stream.connectCalls == 0);
+  }
 }
 
 }  // namespace
